@@ -1,0 +1,32 @@
+services:
+  proxy:
+    build: .
+    container_name: copilot-proxy
+    ports:
+      - "3002:3002"
+    environment:
+      - GITHUB_TOKEN=${GITHUB_TOKEN}
+      - PORT=3002
+      - HOST=0.0.0.0
+    volumes:
+      - ./system-prompt.md:/app/system-prompt.md:ro
+    restart: unless-stopped
+
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: open-webui
+    ports:
+      - "3004:8080"
+    environment:
+      - WEBUI_AUTH=False
+      - OPENAI_API_BASE_URL=http://proxy:3002/v1
+      - OPENAI_API_KEY=sk-dummy
+      - ENABLE_OLLAMA_API=false
+    volumes:
+      - open-webui-data:/app/backend/data
+    depends_on:
+      - proxy
+    restart: unless-stopped
+
+volumes:
+  open-webui-data:

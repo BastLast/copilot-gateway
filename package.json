@@ -1,0 +1,24 @@
+{
+  "name": "copilot-gateway",
+  "version": "1.0.0",
+  "description": "Use GitHub Copilot from any chat UI. OpenAI-compatible gateway for Copilot's agent mode with tool execution, MCP servers, and streaming.",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@github/copilot-sdk": "^0.2.2",
+    "fastify": "^5.3.3",
+    "mime-types": "^3.0.2",
+    "uuid": "^11.1.0"
+  },
+  "devDependencies": {
+    "@types/mime-types": "^3.0.1",
+    "@types/node": "^22.15.3",
+    "@types/uuid": "^10.0.0",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3"
+  }
+}

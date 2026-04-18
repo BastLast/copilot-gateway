@@ -1,0 +1,23 @@
+title: copilot-gateway
+description: Use GitHub Copilot from any chat UI
+remote_theme: just-the-docs/just-the-docs
+color_scheme: dark
+
+url: ""
+
+permalink: pretty
+
+aux_links:
+  "GitHub":
+    - "https://github.com/BastLast/copilot-gateway"
+
+nav_enabled: true
+
+heading_anchors: true
+
+search_enabled: true
+
+back_to_top: true
+back_to_top_text: "Back to top"
+
+footer_content: "copilot-gateway is distributed under the <a href=\"https://github.com/BastLast/copilot-gateway/blob/main/LICENSE\">MIT License</a>."
