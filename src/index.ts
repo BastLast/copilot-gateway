@@ -21,6 +21,19 @@ const FALLBACK_MODELS = [
 const app = Fastify({ logger: true });
 const sessionManager = new SessionManager();
 
+// Prevent ERR_HTTP_HEADERS_SENT from crashing the process
+app.setErrorHandler((error, _request, reply) => {
+    if (reply.raw.headersSent || reply.raw.writableEnded) {
+        // Headers already sent (e.g. SSE stream) — can't send error response, just log
+        app.log.warn({ err: error }, "Error after headers sent, ignoring");
+        if (!reply.raw.writableEnded) {
+            reply.raw.end();
+        }
+        return;
+    }
+    reply.status(500).send({ error: error instanceof Error ? error.message : String(error) });
+});
+
 // OpenAI-compatible: list models (dynamic from SDK)
 app.get("/v1/models", async () => {
     try {

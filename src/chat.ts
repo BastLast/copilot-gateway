@@ -59,6 +59,26 @@ function endSSE(reply: FastifyReply, responseId: string, model: string): void {
     reply.raw.end();
 }
 
+function safeSendSSE(reply: FastifyReply, data: unknown): void {
+    try {
+        if (!reply.raw.writableEnded) {
+            sendSSE(reply, data);
+        }
+    } catch {
+        // Stream already closed — ignore
+    }
+}
+
+function safeEndSSE(reply: FastifyReply, responseId: string, model: string): void {
+    try {
+        if (!reply.raw.writableEnded) {
+            endSSE(reply, responseId, model);
+        }
+    } catch {
+        // Stream already closed — ignore
+    }
+}
+
 export function buildChatHandler(sessionManager: SessionManager) {
     return async function handleChat(
         request: FastifyRequest<{ Body: ChatCompletionRequest }>,
@@ -146,75 +166,92 @@ async function streamSession(
         return sendSimpleResponse(reply, responseId, model, content, false);
     }
 
-    startSSE(reply);
-
+    let sseStarted = false;
     const cleanup: Array<() => void> = [];
-    const toolBuffer = new Map<string, { toolName: string; args: unknown }>();
 
-    // Register event handlers BEFORE sending
-    cleanup.push(managed.session.on("assistant.message_delta", (event) => {
-        const delta = event.data.deltaContent;
-        if (delta) sendSSE(reply, makeChunk(responseId, model, delta));
-    }));
+    try {
+        startSSE(reply);
+        sseStarted = true;
 
-    cleanup.push(managed.session.on("tool.execution_start", (event) => {
-        const { toolCallId, toolName } = event.data;
-        toolBuffer.set(toolCallId, { toolName, args: event.data.arguments });
-        // Don't emit anything at start — wait for complete to send full <details> block
-    }));
+        const toolBuffer = new Map<string, { toolName: string; args: unknown }>();
 
-    cleanup.push(managed.session.on("tool.execution_complete", (event) => {
-        const { toolCallId, result } = event.data;
-        const info = toolBuffer.get(toolCallId);
-        const toolName = info?.toolName ?? "unknown";
-        const args = info?.args;
-        toolBuffer.delete(toolCallId);
-
-        if (isToolHidden(toolName)) return;
-
-        const resultText = result?.content ?? (event.data.success ? "OK" : "Error");
-        sendSSE(reply, makeChunk(responseId, model, formatToolComplete(toolName, args, resultText)));
-    }));
-
-    cleanup.push(managed.session.on("user_input.requested", (event) => {
-        const { question, choices } = event.data;
-        let text = `\n\n---\n❓ **${question}**\n`;
-        if (choices?.length) {
-            text += choices.map((c, i) => `${i + 1}. ${c}`).join("\n") + "\n";
-        }
-        sendSSE(reply, makeChunk(responseId, model, text));
-    }));
-
-    // Create the outcome promise (resolves when session becomes idle or waiting for user input)
-    const outcomePromise = new Promise<"idle" | "waiting">((resolve) => {
-        cleanup.push(managed.session.on("session.idle", () => {
-            if (!managed.isWaitingForUser) resolve("idle");
+        // Register event handlers BEFORE sending
+        cleanup.push(managed.session.on("assistant.message_delta", (event) => {
+            const delta = event.data.deltaContent;
+            if (delta) safeSendSSE(reply, makeChunk(responseId, model, delta));
         }));
 
-        const interval = setInterval(() => {
-            if (managed.isWaitingForUser) {
-                clearInterval(interval);
-                resolve("waiting");
+        cleanup.push(managed.session.on("tool.execution_start", (event) => {
+            const { toolCallId, toolName } = event.data;
+            toolBuffer.set(toolCallId, { toolName, args: event.data.arguments });
+        }));
+
+        cleanup.push(managed.session.on("tool.execution_complete", (event) => {
+            const { toolCallId, result } = event.data;
+            const info = toolBuffer.get(toolCallId);
+            const toolName = info?.toolName ?? "unknown";
+            const args = info?.args;
+            toolBuffer.delete(toolCallId);
+
+            if (isToolHidden(toolName)) return;
+
+            const resultText = result?.content ?? (event.data.success ? "OK" : "Error");
+            safeSendSSE(reply, makeChunk(responseId, model, formatToolComplete(toolName, args, resultText)));
+        }));
+
+        cleanup.push(managed.session.on("user_input.requested", (event) => {
+            const { question, choices } = event.data;
+            let text = `\n\n---\n❓ **${question}**\n`;
+            if (choices?.length) {
+                text += choices.map((c, i) => `${i + 1}. ${c}`).join("\n") + "\n";
             }
-        }, 100);
-        cleanup.push(() => clearInterval(interval));
-    });
+            safeSendSSE(reply, makeChunk(responseId, model, text));
+        }));
 
-    // Send prompt AFTER handlers are registered (if this is a new message, not a continuation)
-    if (prompt) {
-        await managed.session.send({ prompt });
+        // Create the outcome promise (resolves when session becomes idle or waiting for user input)
+        const outcomePromise = new Promise<"idle" | "waiting">((resolve) => {
+            cleanup.push(managed.session.on("session.idle", () => {
+                if (!managed.isWaitingForUser) resolve("idle");
+            }));
+
+            const interval = setInterval(() => {
+                if (managed.isWaitingForUser) {
+                    clearInterval(interval);
+                    resolve("waiting");
+                }
+            }, 100);
+            cleanup.push(() => clearInterval(interval));
+        });
+
+        // Send prompt AFTER handlers are registered (if this is a new message, not a continuation)
+        if (prompt) {
+            await managed.session.send({ prompt });
+        }
+
+        // Wait for the agent to finish or ask for user input
+        const outcome = await outcomePromise;
+
+        for (const unsub of cleanup) unsub();
+
+        if (outcome === "waiting") {
+            safeSendSSE(reply, makeChunk(responseId, model, "\n🔄 *Répondez ci-dessous pour continuer...*\n"));
+        }
+
+        endSSE(reply, responseId, model);
+    } catch (err) {
+        for (const unsub of cleanup) unsub();
+
+        if (sseStarted) {
+            // SSE headers already sent — send error as SSE chunk and close gracefully
+            const errMsg = err instanceof Error ? err.message : String(err);
+            console.error(`[chat] SSE stream error: ${errMsg}`);
+            safeSendSSE(reply, makeChunk(responseId, model, `\n\n⚠️ Erreur: ${errMsg}`));
+            safeEndSSE(reply, responseId, model);
+        } else {
+            // Headers not sent yet — safe to send normal error response
+            throw err;
+        }
     }
-
-    // Wait for the agent to finish or ask for user input
-    const outcome = await outcomePromise;
-
-    for (const unsub of cleanup) unsub();
-
-    if (outcome === "waiting") {
-        sendSSE(reply, makeChunk(responseId, model, "\n🔄 *Répondez ci-dessous pour continuer...*\n"));
-    }
-
-    endSSE(reply, responseId, model);
 }
 
 async function waitForNextMessage(managed: ManagedSession): Promise<string> {

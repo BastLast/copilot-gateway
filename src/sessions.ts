@@ -144,6 +144,12 @@ export class SessionManager {
                     args: ["-y", "chrome-devtools-mcp@latest"],
                     tools: ["*"],
                 },
+                "sncf-tgvmax": {
+                    command: "npx",
+                    args: ["tsx", "src/index.ts"],
+                    cwd: "/opt/sncf-tgvmax-mcp/mcp",
+                    tools: ["*"],
+                },
             },
             excludedTools: ["ask_user"],
             onPermissionRequest: approveAll,
